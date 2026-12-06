@@ -18,5 +18,9 @@
   },
   "scripts": {
     "test": "vendor/bin/phpunit"
+  },
+  "config": {
+    "disable-tls": false,
+    "secure-http": true
   }
 }

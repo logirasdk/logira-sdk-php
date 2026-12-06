@@ -50,7 +50,7 @@ Always use **named arguments** — positional callers risk silently passing `$se
 
 `$service` is `mb_scrub`'d and truncated to `MAX_SERVICE_LENGTH` at construction; empty string after scrub coerces to `null`.
 
-`APP_ENV` and `gethostname()` are read **once at construction** and cached as `private readonly` properties — never re-read on every log call.
+`APP_ENV` and `gethostname()` are read **once at construction** and cached as `private readonly` properties — never re-read on every log call. The hostname is `mb_scrub`'d and truncated to `MAX_HOSTNAME_LENGTH` (253) before caching; `gethostname() === false` coerces to `null`.
 
 ## Architecture
 
@@ -80,6 +80,7 @@ Always use **named arguments** — positional callers risk silently passing `$se
 | `MAX_MESSAGE_LENGTH` | 32 768 | Log message truncation limit |
 | `MAX_TRACE_ID_LENGTH` | 256 | `traceId` truncation limit |
 | `MAX_SERVICE_LENGTH` | 128 | `$service` truncation limit |
+| `MAX_HOSTNAME_LENGTH` | 253 | `gethostname()` result truncation limit (RFC 1123 max) |
 
 ## Overridable hooks (for subclassing / testing)
 
@@ -103,14 +104,15 @@ Always use **named arguments** — positional callers risk silently passing `$se
 - `CURLOPT_NOSIGNAL => true` prevents curl from sending `SIGALRM` — required for safe timeout handling in PHP-FPM, Swoole, and ReactPHP
 - `CURLOPT_CONNECTTIMEOUT` is set independently (`min(3, $timeoutSeconds)`) so a hung DNS lookup cannot consume the full request timeout
 - `$endpoint` scheme is whitelisted to `http`/`https`; newlines rejected — prevents `file://` SSRF and header injection
-- `APP_ENV`, `$service`, and custom log levels are `mb_scrub`'d and truncated before use — no raw non-UTF-8 bytes reach the wire
-- Metadata is `json_encode`'d with `JSON_INVALID_UTF8_SUBSTITUTE` in `enqueue()` before the entry is queued — a non-serialisable value drops only that entry, not an entire batch
+- `APP_ENV`, `$service`, hostname, log messages, `traceId`, and custom log levels are all `mb_scrub`'d and truncated before use — no raw non-UTF-8 bytes reach the wire
+- Metadata is pre-validated in `enqueue()` with `JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE` at depth cap 509 — a non-serialisable or too-deeply-nested value drops only that entry, not an entire batch
 
 ## Gotchas
 
 - **`curl` and `mbstring` must be enabled** in `php.ini` (`ext-curl`, `ext-mbstring` declared in `composer.json`; `ext-json` is bundled and mandatory since PHP 8.0 — not listed)
 - **`APP_ENV=0` is valid** — the value is guarded by `is_string()`, not truthiness, so the string `"0"` is not discarded
-- **Metadata pre-validated in `enqueue()`** — a `JsonException` (e.g. nesting depth > 512 when wrapped in the batch envelope) drops only that entry before it enters `$queue`; the `error_log` message names this explicitly
+- **Metadata depth cap is 509, not 512** — `sendBatch` wraps entries 3 levels deep (`{"logs":[{<entry>}]}`), so the standalone pre-validation in `enqueue()` uses depth 509. A value that passes 509 will never exceed 512 in the batch envelope. Using 512 here would allow entries that throw in `sendBatch`, causing silent retries-then-drop instead of a clean early reject.
 - **Objects inside `metadata` arrays** are stored by PHP COW reference — mutating an object after logging can alter the pending batch. Use scalar/array-only metadata to avoid this.
 - **`$retryBatch` is `null` when `sendBatch` is called** — the field is cleared before the call so overrides can safely inspect it if needed
 - **`flush()` stops at the first retriable failure** — when `$retryBatch` keeps failing, fresh queue entries accumulate until the next `enqueue()` trigger or explicit `flush()`; shutdown always drains everything in one shot
+- **`$shuttingDown` is permanent once set** — after `triggerShutdownFlush()` completes, `$shuttingDown` stays `true`. Entries enqueued after shutdown (e.g. from a shutdown-function registered after the logger's) are still accepted into `$queue` and will be flushed via the one-shot shutdown path on the next `flush()` call — no re-enqueue on failure.

@@ -13,6 +13,7 @@ class Logger
     private const MAX_MESSAGE_LENGTH  = 32_768;
     private const MAX_TRACE_ID_LENGTH = 256;
     private const MAX_SERVICE_LENGTH  = 128;
+    private const MAX_HOSTNAME_LENGTH = 253;
 
     private readonly string  $apiKey;
     private readonly string  $endpoint;
@@ -93,7 +94,9 @@ class Logger
 
         // Cache hostname once — it never changes within a process lifetime.
         $rawHostname    = gethostname();
-        $this->hostname = ($rawHostname !== false) ? self::toUtf8($rawHostname) : null;
+        $this->hostname = ($rawHostname !== false)
+            ? mb_substr(mb_scrub($rawHostname, 'UTF-8'), 0, self::MAX_HOSTNAME_LENGTH, 'UTF-8')
+            : null;
 
         $this->timeoutSeconds = $timeoutSeconds;
         $this->lastFlushAt    = $this->now();
@@ -202,9 +205,10 @@ class Logger
         try {
             $result = $this->sendBatch($batch);
         } catch (\Throwable $e) {
-            // Remaining causes after enqueue()-level metadata pre-validation:
-            // JSON nesting depth >512 when wrapped in the full batch envelope,
-            // or an exception thrown from a sendBatch override.
+            // enqueue() pre-validates metadata (depth capped at 509) so nesting-depth
+            // failures are caught before batching; remaining exception sources are
+            // non-serialisable state introduced between enqueue() and flush(), or a
+            // sendBatch override that throws.
             error_log('[logira-sdk] flush error: ' . $e->getMessage());
             $result = false;
         }
@@ -238,9 +242,12 @@ class Logger
 
         // Pre-validate metadata in isolation so a non-serialisable value drops only this
         // entry instead of poisoning an entire batch later in sendBatch.
+        // Depth cap is 509 (not the default 512) because sendBatch wraps the metadata
+        // 3 levels deep: {"logs":[{<entry>}]} — depth 512 would pass here but throw
+        // in sendBatch, causing silent retries-then-drop instead of a clean early reject.
         if ($metadata !== null) {
             try {
-                json_encode($metadata, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+                json_encode($metadata, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE, 509);
             } catch (\JsonException $e) {
                 error_log('[logira-sdk] metadata not JSON-encodable; entry dropped: ' . $e->getMessage());
                 return;
@@ -249,13 +256,13 @@ class Logger
 
         $this->queue[] = new LogEntry(
             level:       $level,
-            message:     mb_substr($message, 0, self::MAX_MESSAGE_LENGTH, 'UTF-8'),
+            message:     mb_substr(mb_scrub($message, 'UTF-8'), 0, self::MAX_MESSAGE_LENGTH, 'UTF-8'),
             metadata:    $metadata,
             environment: $this->environment,
             service:     $this->service,
             hostname:    $this->hostname,
             trace_id:    $traceId !== null
-                             ? mb_substr($traceId, 0, self::MAX_TRACE_ID_LENGTH, 'UTF-8')
+                             ? mb_substr(mb_scrub($traceId, 'UTF-8'), 0, self::MAX_TRACE_ID_LENGTH, 'UTF-8')
                              : null,
         );
 
@@ -287,10 +294,10 @@ class Logger
     {
         $url = $this->endpoint . '/v1/logs/batch';
 
-        // JSON_INVALID_UTF8_SUBSTITUTE prevents JsonException on stray non-UTF-8 bytes;
-        // JSON_THROW_ON_ERROR still fires for other failures (e.g. nesting depth > 512).
-        // Metadata encoding failures are caught upstream in enqueue() so individual bad
-        // entries are dropped before they reach here.
+        // JSON_INVALID_UTF8_SUBSTITUTE handles stray non-UTF-8 bytes without throwing;
+        // JSON_THROW_ON_ERROR catches any remaining unexpected encoding failures.
+        // All metadata depth and serialisability issues are caught upstream in enqueue()
+        // so individual bad entries are dropped before they reach here.
         $body = json_encode(
             ['logs' => $batch],
             JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE
@@ -381,14 +388,5 @@ class Logger
     {
         $this->shuttingDown = true;
         $this->flush();
-    }
-
-    /**
-     * Replace invalid UTF-8 byte sequences so json_encode never throws on
-     * hostnames that contain non-UTF-8 bytes (e.g. legacy OS configurations).
-     */
-    private static function toUtf8(string $value): string
-    {
-        return mb_scrub($value, 'UTF-8');
     }
 }
