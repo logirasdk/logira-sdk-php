@@ -312,6 +312,23 @@ class LoggerTest extends TestCase
         $this->assertSame('trace-123', $entry->trace_id);
     }
 
+    public function testMetadataWithInfOrNanDropsEntryWithoutPoisoningBatch(): void
+    {
+        // INF and NAN are valid PHP floats but json_encode raises JSON_ERROR_INF_OR_NAN,
+        // causing JsonException with JSON_THROW_ON_ERROR. The entry must be dropped at
+        // enqueue time so the bad value never reaches sendBatch.
+        $logger = new TestLogger(batchSize: 100);
+
+        $logger->info('has-inf', ['score' => INF]);
+        $logger->info('has-nan', ['ratio' => NAN]);
+        $logger->info('good');
+        $logger->flush();
+
+        $this->assertCount(1, $logger->calls, 'one batch sent');
+        $this->assertCount(1, $logger->calls[0]['batch'], 'INF and NAN entries dropped');
+        $this->assertSame('good', $logger->calls[0]['batch'][0]->message);
+    }
+
     public function testNonEncodableMetadataDropsEntryWithoutPoisoningBatch(): void
     {
         $logger = new TestLogger(batchSize: 100);
@@ -448,6 +465,15 @@ class LoggerTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         new Logger('lgr_live_' . str_repeat('a', 64), endpoint: "http://evil.com\r\nX-Injected: hdr");
+    }
+
+    public function testConstructorThrowsOnEndpointWithNullByte(): void
+    {
+        // cURL silently truncates URLs at null bytes, so "http://ok.com\x00.evil.com"
+        // would pass newline validation but curl would connect to "http://ok.com"
+        // — a silent mismatch between the validated URL and the actual target.
+        $this->expectException(\InvalidArgumentException::class);
+        new Logger('lgr_live_' . str_repeat('a', 64), endpoint: "http://api.logira.com\x00.evil.com");
     }
 
     public function testConstructorThrowsOnZeroTimeoutSeconds(): void
@@ -693,6 +719,55 @@ class LoggerTest extends TestCase
         $this->assertTrue(mb_check_encoding($stored, 'UTF-8'), 'trace_id must be valid UTF-8 after enqueue');
     }
 
+    public function testHostnameEmptyStringCoercesToNull(): void
+    {
+        // gethostname() returning '' must coerce to null, identical to how
+        // empty $service and APP_ENV='' both coerce to null.
+        $logger = new class extends Logger {
+            public array $calls = [];
+            public function __construct()
+            {
+                parent::__construct(
+                    apiKey:    'lgr_live_' . str_repeat('a', 64),
+                    batchSize: 1,
+                );
+            }
+            protected function readHostname(): string|false { return ''; }
+            protected function registerShutdown(): void {}
+            protected function sendBatch(array $batch): ?bool
+            {
+                $this->calls[] = $batch;
+                return true;
+            }
+        };
+        $logger->info('msg');
+        $this->assertNull($logger->calls[0][0]->hostname, 'empty hostname must coerce to null');
+    }
+
+    public function testHostnameFalseCoercesToNull(): void
+    {
+        // gethostname() returning false (lookup failure) must also coerce to null.
+        $logger = new class extends Logger {
+            public array $calls = [];
+            public function __construct()
+            {
+                parent::__construct(
+                    apiKey:    'lgr_live_' . str_repeat('a', 64),
+                    batchSize: 1,
+                );
+            }
+            protected function readHostname(): string|false { return false; }
+            protected function registerShutdown(): void {}
+            protected function sendBatch(array $batch): ?bool
+            {
+                $this->calls[] = $batch;
+                return true;
+            }
+        };
+        $logger->info('msg');
+        $this->assertNull($logger->calls[0][0]->hostname, 'false hostname must coerce to null');
+    }
+
     public function testHostnameIsTruncatedAt253Chars(): void
     {
         // We can't control gethostname(), so verify the constant is enforced by
@@ -726,6 +801,30 @@ class LoggerTest extends TestCase
         }
     }
 
+    public function testMetadataWithCircularReferenceDropsEntryWithoutPoisoningBatch(): void
+    {
+        $logger = new TestLogger(batchSize: 100);
+
+        $circular = [];
+        $circular['self'] = &$circular;
+        $logger->info('bad-circular', $circular);
+
+        $logger->info('good-after');
+        $logger->flush();
+
+        $this->assertCount(1, $logger->calls, 'one batch sent');
+        $this->assertCount(1, $logger->calls[0]['batch'], 'circular-ref entry dropped');
+        $this->assertSame('good-after', $logger->calls[0]['batch'][0]->message);
+    }
+
+    public function testEmptyMessageIsAccepted(): void
+    {
+        $logger = new TestLogger(batchSize: 1);
+        $logger->info('');
+        $this->assertCount(1, $logger->calls, 'empty message is a valid log entry');
+        $this->assertSame('', $logger->calls[0]['batch'][0]->message);
+    }
+
     // -------------------------------------------------------------------------
     // retryBatch + auto-flush interaction
     // -------------------------------------------------------------------------
@@ -755,6 +854,36 @@ class LoggerTest extends TestCase
         $this->assertSame('old',   $logger->calls[1]['batch'][0]->message, 'retryBatch sent before queue');
         $this->assertSame('new-1', $logger->calls[2]['batch'][0]->message, 'queue sent after retryBatch');
         $this->assertSame('new-2', $logger->calls[2]['batch'][1]->message);
+    }
+
+    public function testAppEnvZeroIsAccepted(): void
+    {
+        // APP_ENV=0 is a valid environment name — the string "0" must not be
+        // discarded by a truthiness check (is_string guards against false only).
+        $originalEnv = getenv('APP_ENV');
+        putenv('APP_ENV=0');
+        try {
+            $logger = new class extends Logger {
+                public array $calls = [];
+                public function __construct()
+                {
+                    parent::__construct(
+                        apiKey:    'lgr_live_' . str_repeat('a', 64),
+                        batchSize: 1,
+                    );
+                }
+                protected function registerShutdown(): void {}
+                protected function sendBatch(array $batch): ?bool
+                {
+                    $this->calls[] = $batch;
+                    return true;
+                }
+            };
+            $logger->info('msg');
+            $this->assertSame('0', $logger->calls[0][0]->environment, 'APP_ENV="0" must be kept, not coerced to null');
+        } finally {
+            $originalEnv === false ? putenv('APP_ENV') : putenv('APP_ENV=' . $originalEnv);
+        }
     }
 
     public function testEmptyAppEnvCoercesToNull(): void

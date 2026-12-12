@@ -24,11 +24,17 @@ $services = ['auth-service', 'payment-service', 'notification-service', 'api-gat
 /** @var Logger[] $loggers */
 $loggers = [];
 foreach ($services as $service) {
-    $loggers[$service] = new Logger(
-        apiKey:   $apiKey,
-        endpoint: $endpoint,
-        service:  $service,
-    );
+    try {
+        $loggers[$service] = new Logger(
+            apiKey:   $apiKey,
+            endpoint: $endpoint,
+            service:  $service,
+        );
+    } catch (\InvalidArgumentException $e) {
+        fwrite(STDERR, "Error: " . $e->getMessage() . "\n");
+        fwrite(STDERR, "Hint: LOGIRA_API_KEY must match lgr_(sandbox|live)_<64 hex chars>.\n");
+        exit(1);
+    }
 }
 
 $total = 0;

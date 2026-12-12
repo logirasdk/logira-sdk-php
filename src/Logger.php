@@ -58,8 +58,8 @@ class Logger
         if ($flushInterval <= 0.0) {
             throw new \InvalidArgumentException('Logira: flushInterval must be > 0.');
         }
-        if (str_contains($endpoint, "\r") || str_contains($endpoint, "\n")) {
-            throw new \InvalidArgumentException('Logira: endpoint must not contain newlines.');
+        if (str_contains($endpoint, "\r") || str_contains($endpoint, "\n") || str_contains($endpoint, "\0")) {
+            throw new \InvalidArgumentException('Logira: endpoint must not contain newlines or null bytes.');
         }
         $scheme = parse_url($endpoint, PHP_URL_SCHEME);
         if (!in_array($scheme, ['http', 'https'], true)) {
@@ -93,10 +93,15 @@ class Logger
         }
 
         // Cache hostname once — it never changes within a process lifetime.
-        $rawHostname    = gethostname();
-        $this->hostname = ($rawHostname !== false)
-            ? mb_substr(mb_scrub($rawHostname, 'UTF-8'), 0, self::MAX_HOSTNAME_LENGTH, 'UTF-8')
-            : null;
+        // Coerce false (gethostname failure) and '' (empty result) to null, matching
+        // the service/environment empty-string coercion above.
+        $rawHostname = $this->readHostname();
+        if ($rawHostname !== false && $rawHostname !== '') {
+            $sanitizedHostname = mb_substr(mb_scrub($rawHostname, 'UTF-8'), 0, self::MAX_HOSTNAME_LENGTH, 'UTF-8');
+            $this->hostname    = $sanitizedHostname !== '' ? $sanitizedHostname : null;
+        } else {
+            $this->hostname = null;
+        }
 
         $this->timeoutSeconds = $timeoutSeconds;
         $this->lastFlushAt    = $this->now();
@@ -366,6 +371,15 @@ class Logger
     protected function now(): float
     {
         return hrtime(true) / 1_000_000_000.0;
+    }
+
+    /**
+     * Returns the system hostname. Overridable in tests to inject a fake value
+     * (e.g. empty string or false) without relying on the real gethostname().
+     */
+    protected function readHostname(): string|false
+    {
+        return gethostname();
     }
 
     /**

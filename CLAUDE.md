@@ -50,7 +50,7 @@ Always use **named arguments** — positional callers risk silently passing `$se
 
 `$service` is `mb_scrub`'d and truncated to `MAX_SERVICE_LENGTH` at construction; empty string after scrub coerces to `null`.
 
-`APP_ENV` and `gethostname()` are read **once at construction** and cached as `private readonly` properties — never re-read on every log call. The hostname is `mb_scrub`'d and truncated to `MAX_HOSTNAME_LENGTH` (253) before caching; `gethostname() === false` coerces to `null`.
+`APP_ENV` and `gethostname()` are read **once at construction** and cached as `private readonly` properties — never re-read on every log call. The hostname is `mb_scrub`'d and truncated to `MAX_HOSTNAME_LENGTH` (253) before caching; `gethostname() === false` **and** `gethostname() === ''` both coerce to `null` (consistent with how empty `$service` and `APP_ENV=""` coerce to `null`).
 
 ## Architecture
 
@@ -88,6 +88,7 @@ Always use **named arguments** — positional callers risk silently passing `$se
 |---|---|
 | `protected sendBatch(array $batch): ?bool` | Override to intercept batches in tests. Returns `true` (success), `false` (retriable), `null` (permanent). **Do not call any log/flush methods from within this override** — re-entrancy is not tested. |
 | `protected now(): float` | Override with a fake clock to make timer tests deterministic (`FakeClockTestLogger` pattern). |
+| `protected readHostname(): string\|false` | Override to inject a fake hostname (e.g. `''` or `false`) without relying on the real `gethostname()`. |
 | `protected registerShutdown(): void` | Override as a no-op in test doubles to prevent `register_shutdown_function` accumulation across tests. |
 | `protected triggerShutdownFlush(): void` | Sets `$shuttingDown = true` then calls `flush()`. Call from test doubles via `simulateShutdown()` to exercise the shutdown path without a real process exit. |
 
@@ -103,15 +104,18 @@ Always use **named arguments** — positional callers risk silently passing `$se
 - `CURLOPT_SSL_VERIFYPEER => true` and `CURLOPT_SSL_VERIFYHOST => 2` are set explicitly
 - `CURLOPT_NOSIGNAL => true` prevents curl from sending `SIGALRM` — required for safe timeout handling in PHP-FPM, Swoole, and ReactPHP
 - `CURLOPT_CONNECTTIMEOUT` is set independently (`min(3, $timeoutSeconds)`) so a hung DNS lookup cannot consume the full request timeout
-- `$endpoint` scheme is whitelisted to `http`/`https`; newlines rejected — prevents `file://` SSRF and header injection
+- `$endpoint` scheme is whitelisted to `http`/`https`; newlines (`\r`, `\n`) and null bytes (`\0`) rejected — prevents `file://` SSRF, header injection, and silent cURL URL truncation at null bytes
 - `APP_ENV`, `$service`, hostname, log messages, `traceId`, and custom log levels are all `mb_scrub`'d and truncated before use — no raw non-UTF-8 bytes reach the wire
-- Metadata is pre-validated in `enqueue()` with `JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE` at depth cap 509 — a non-serialisable or too-deeply-nested value drops only that entry, not an entire batch
+- Metadata is pre-validated in `enqueue()` with `JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE` at depth cap 509 — a non-serialisable value (resource, circular reference, `INF`/`NAN` float) or too-deeply-nested value drops only that entry, not an entire batch
 
 ## Gotchas
 
 - **`curl` and `mbstring` must be enabled** in `php.ini` (`ext-curl`, `ext-mbstring` declared in `composer.json`; `ext-json` is bundled and mandatory since PHP 8.0 — not listed)
 - **`APP_ENV=0` is valid** — the value is guarded by `is_string()`, not truthiness, so the string `"0"` is not discarded
+- **Endpoint scheme check is case-sensitive** — `parse_url` returns the scheme as-is; `"HTTP://..."` is rejected. In practice all callers use lowercase schemes.
+- **Null bytes in `$endpoint` are rejected** — cURL (a C library) truncates strings at `\0`, so a URL like `"https://ok.com\x00.evil.com"` would pass newline validation but send the request to `ok.com`. The constructor rejects `\0` alongside `\r`/`\n`.
 - **Metadata depth cap is 509, not 512** — `sendBatch` wraps entries 3 levels deep (`{"logs":[{<entry>}]}`), so the standalone pre-validation in `enqueue()` uses depth 509. A value that passes 509 will never exceed 512 in the batch envelope. Using 512 here would allow entries that throw in `sendBatch`, causing silent retries-then-drop instead of a clean early reject.
+- **`INF` and `NAN` in metadata are dropped at enqueue time** — `json_encode` raises `JSON_ERROR_INF_OR_NAN` for these values; the `JsonException` is caught in `enqueue()` and only that entry is dropped.
 - **Objects inside `metadata` arrays** are stored by PHP COW reference — mutating an object after logging can alter the pending batch. Use scalar/array-only metadata to avoid this.
 - **`$retryBatch` is `null` when `sendBatch` is called** — the field is cleared before the call so overrides can safely inspect it if needed
 - **`flush()` stops at the first retriable failure** — when `$retryBatch` keeps failing, fresh queue entries accumulate until the next `enqueue()` trigger or explicit `flush()`; shutdown always drains everything in one shot
