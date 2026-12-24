@@ -36,7 +36,7 @@ phpunit.xml         # test suite config
 ```php
 new Logger(
     string  $apiKey,                                   // required
-    string  $endpoint       = 'https://api.logira.com', // must be http/https, no newlines
+    string  $endpoint       = 'https://api.logirasdk.com', // must be http/https, no newlines
     int     $batchSize      = 20,                       // >= 1
     float   $flushInterval  = 5.0,                      // seconds, > 0
     ?string $service        = null,

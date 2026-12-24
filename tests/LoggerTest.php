@@ -473,7 +473,7 @@ class LoggerTest extends TestCase
         // would pass newline validation but curl would connect to "http://ok.com"
         // — a silent mismatch between the validated URL and the actual target.
         $this->expectException(\InvalidArgumentException::class);
-        new Logger('lgr_live_' . str_repeat('a', 64), endpoint: "http://api.logira.com\x00.evil.com");
+        new Logger('lgr_live_' . str_repeat('a', 64), endpoint: "http://api.logirasdk.com\x00.evil.com");
     }
 
     public function testConstructorThrowsOnZeroTimeoutSeconds(): void

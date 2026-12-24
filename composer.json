@@ -4,6 +4,19 @@
   "type": "library",
   "version": "0.1.0",
   "license": "MIT",
+  "homepage": "https://logirasdk.com",
+  "authors": [
+    {
+      "name": "Logira",
+      "email": "support@logirasdk.com",
+      "homepage": "https://logirasdk.com"
+    }
+  ],
+  "keywords": ["logira", "logging", "logger", "structured-logging", "observability"],
+  "support": {
+    "source": "https://github.com/logirasdk/logira-sdk-php",
+    "issues": "https://github.com/logirasdk/logira-sdk-php/issues"
+  },
   "require": {
     "php": ">=8.1",
     "ext-curl": "*",

@@ -41,7 +41,7 @@ class Logger
 
     public function __construct(
         string  $apiKey,
-        string  $endpoint       = 'https://api.logira.com',
+        string  $endpoint       = 'https://api.logirasdk.com',
         int     $batchSize      = 20,
         float   $flushInterval  = 5.0,
         ?string $service        = null,
