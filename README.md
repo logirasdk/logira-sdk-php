@@ -11,7 +11,7 @@ Official PHP client library for the [Logira](https://logirasdk.com) logging API.
 ## Installation
 
 ```bash
-composer require logira/logira-sdk
+composer require logira/logira-sdk-php
 ```
 
 No external runtime dependencies — the library uses PHP's built-in `ext-curl` for HTTP and `ext-mbstring` for UTF-8 safety.
