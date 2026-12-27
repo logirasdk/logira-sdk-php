@@ -12,7 +12,7 @@ require_once $autoload;
 use Logira\Logger;
 
 $apiKey   = getenv('LOGIRA_API_KEY') ?: null;
-$endpoint = getenv('LOGIRA_ENDPOINT') ?: 'http://localhost:3000';
+$endpoint = getenv('LOGIRA_ENDPOINT') ?: 'https://api.logirasdk.com';
 
 if ($apiKey === null) {
     fwrite(STDERR, "Warning: LOGIRA_API_KEY not set — using dummy key; requests will return 401.\n");
