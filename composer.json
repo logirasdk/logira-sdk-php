@@ -1,5 +1,5 @@
 {
-  "name": "logira/logira-sdk-php",
+  "name": "logirasdk/logira-sdk-php",
   "description": "Official PHP client library for Logira",
   "type": "library",
   "version": "0.1.0",

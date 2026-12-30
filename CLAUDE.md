@@ -4,7 +4,7 @@ PHP client library for the Logira logging API.
 
 ## Package
 
-- Composer: `logira/logira-sdk-php`
+- Composer: `logirasdk/logira-sdk-php`
 - Namespace: `Logira\`
 - Entry point: `src/Logger.php`
 
